@@ -1,19 +1,19 @@
 const mongoose = require('mongoose');
 
 const resetSchema = new mongoose.Schema({
-    owner: { // ref to the user 
+    owner: {
         type: mongoose.Schema.Types.ObjectId,
-        ref: 'User',
+        ref: 'User'
     },
     token: {
         type: String,
+        required: true
     },
-    createdAt: { // when pin is create and expires after 1 hour
+    createdAt: {
         type: Date,
-        expires: 3600,
-        default: Date.now()
+        default: Date.now,
+        expires: 3600 // 1 hour
     }
-}, { timestamps: true }); // timestamps create when the file is created
+}, { timestamps: true });
 
-
-module.exports = mongoose.model('Resttoken', resetSchema);
+module.exports = mongoose.model('ResetToken', resetSchema);

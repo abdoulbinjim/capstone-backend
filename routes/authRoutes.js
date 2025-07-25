@@ -1,13 +1,20 @@
 const express = require('express');
-const { signup, login, logout, verifyuser, forgotpassword, resetpassword } = require('../controllers/authControllers');
-
 const router = express.Router();
+const {
+    signup,
+    login,
+    logout,
+    verifyAccount,
+    forgotPassword,
+    resetPassword
+} = require('../controllers/authController');
 
-router.post('/signup', signup); // create account
-router.post('/login', login); // login account
-router.post('/logout', logout); // logout
-router.post('/verify', verifyuser) // verify account
-router.post('/forgotpassword', forgotpassword); // forgot password
-router.post('/resetpassword', resetpassword); // reset password
+// PUBLIC ROUTES
+router.post('/signup', signup);
+router.post('/login', login);
+router.get('/logout', logout);
+router.post('/verify', verifyAccount);
+router.post('/forgot-password', forgotPassword);
+router.post('/reset-password', resetPassword);
 
 module.exports = router;

@@ -1,15 +1,16 @@
 const express = require('express');
-const { getuser, deluser, edituser, alluser } = require('../controllers/userControllers');
-// const { auth, restrict } = require('../middlewares/auth');
-// const upload = require('../utilis/multer');
+const { getuser, deluser, edituser, alluser, registerUser, promoteUser } = require('../controllers/userController');
+const { auth, restrict } = require('../middlewares/auth');
+// const upload = require('../utils/multer');
 
 const router = express.Router();
 
-router.get('/profile/:id', getuser); // get profile by id
+router.get('/profile/:id', auth, getuser); // get profile by id
+router.patch('/update/:id', auth, edituser) // edit user don't know if its put or patch. Abdulqudus: it's PATCH.
+router.delete('/delete/:id', auth, deluser); // delete user
+router.get('/alluser', auth, restrict('admin'), alluser); //view all users
+router.post('/register', registerUser); //register user
+router.put('/promote/:id', auth, restrict('admin'), promoteUser); // Promote user
 // router.post('/', upload.single("image"), uploadImage); // upload image
-router.patch('/update/:id', edituser) // edit user don't know if its put or patch
-router.delete('/delete/:id', deluser); // delete user
-router.get('/alluser', alluser);
-
 
 module.exports = router;

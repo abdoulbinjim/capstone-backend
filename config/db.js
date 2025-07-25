@@ -1,17 +1,17 @@
+// config/db.js
 const mongoose = require('mongoose');
 const dotenv = require('dotenv');
-
 dotenv.config();
 
-const db = async () => {
+const connectDB = async () => {
     try {
-        const con = await mongoose.connect(process.env.MONGO_URL, {});
-        console.log(`Mongo is connected: ${con.connection.host}`);
-        return con; // Make sure to return the connection object
+        const conn = await mongoose.connect(process.env.MONGO_URI);
+        console.log(`MongoDB connected: ${conn.connection.host}`);
+        return conn;
     } catch (error) {
-        console.error(`Error: ${error.message}`);
+        console.error('MongoDB connection error:', error.message);
         process.exit(1);
     }
 };
 
-module.exports = db;
+module.exports = connectDB;

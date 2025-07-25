@@ -1,38 +1,60 @@
-// import packages
+// models/User.js
+
 const mongoose = require('mongoose');
+const bcrypt = require('bcryptjs');
 
 const userSchema = new mongoose.Schema({
-    fullname: {
-        type: String,
-        //  required: true,
-    },
-    phonenum: {
-        type: String,
-        unique: true,
-        // required: true,
-    },
-    email: {
-        type: String,
-        //  required: true,
-        unique: true,
-    },
-    password: {
-        type: String,
-        //  required: true
-    },
-    role: {
-        type: String,
-        enum: ['user', 'admin'], // user has basic access while admin have more
-        default: 'user'
-    },
-    gender: {
-        type: String
-    },
-    isVerified: {
-        type: Boolean,
-        default: false // when user is registered will show false untill he verifies his account
-    }
-}, { timestamps: true }); // to create a model of user
+  fullname: {
+    type: String,
+    required: [true, 'Fullname is required']
+  },
+  email: {
+    type: String,
+    required: [true, 'Email is required'],
+    unique: true,
+    lowercase: true
+  },
+  password: {
+    type: String,
+    required: [true, 'Password is required'],
+    minlength: [6, 'Password must be at least 6 characters']
+  },
+  phone: {
+    type: String,
+    required: [true, 'Phone number is required'],
+    unique: true
+  },
+  role: {
+    type: String,
+    enum: ['user', 'agent', 'admin'],
+    default: 'user'
+  },
+  gender: {
+    type: String,
+    enum: ['Male', 'Female']
+  },
+  isVerified: {
+    type: Boolean,
+    default: false
+  },
+  createdAt: {
+    type: Date,
+    default: Date.now
+  }
+});
 
+// Pre-save hook to hash password
+userSchema.pre('save', async function (next) {
+  if (!this.isModified('password')) return next();
 
-module.exports = mongoose.model('User', userSchema); // to export file
+  const salt = await bcrypt.genSalt(10);
+  this.password = await bcrypt.hash(this.password, salt);
+  next();
+});
+
+// Method to compare password
+userSchema.methods.comparePassword = async function (enteredPassword) {
+  return await bcrypt.compare(enteredPassword, this.password);
+};
+
+module.exports = mongoose.model('User', userSchema);
