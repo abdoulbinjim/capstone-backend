@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Chat Test</title>
+  <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+</head>
+<body>
+  <h2>Capstone Helpdesk Chat Test</h2>
+  <input id="ticketId" placeholder="Ticket ID" />
+  <input id="userId" placeholder="User ID" />
+  <input id="receiverId" placeholder="Receiver ID" />
+  <input id="message" placeholder="Message" />
+  <button onclick="sendMessage()">Send</button>
+
+  <ul id="chat"></ul>
+
+  <script>
+    const socket = io("http://localhost:5000");
+
+    socket.on('connect', () => {
+      console.log('Connected:', socket.id);
+    });
+
+    function sendMessage() {
+      const ticketId = document.getElementById('ticketId').value;
+      const userId = document.getElementById('userId').value;
+      const receiverId = document.getElementById('receiverId').value;
+      const message = document.getElementById('message').value;
+
+      socket.emit('joinRoom', { ticketId, userId });
+      socket.emit('sendMessage', {
+        ticketId,
+        message,
+        sender: userId,
+        receiver: receiverId
+      });
+    }
+
+    socket.on('receiveMessage', (payload) => {
+      const li = document.createElement('li');
+      li.innerText = `[${payload.timestamp}] ${payload.sender}: ${payload.message}`;
+      document.getElementById('chat').appendChild(li);
+    });
+  </script>
+</body>
+</html>

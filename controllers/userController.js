@@ -186,4 +186,43 @@ const promoteUser = async (req, res) => {
     }
 };
 
-module.exports = { getuser, deluser, edituser, alluser, registerUser, promoteUser };
+//BULK
+const bulkCreateUsers = async (req, res) => {
+  if (req.user.role !== 'admin') {
+    return res.status(403).json({ success: false, message: 'Access denied' });
+  }
+
+  const users = req.body;
+  if (!Array.isArray(users)) {
+    return res.status(400).json({ success: false, message: 'Payload must be an array' });
+  }
+
+  const created = [];
+  const failed = [];
+
+  for (const userData of users) {
+    try {
+      const existing = await User.findOne({ email: userData.email });
+      if (existing) {
+        failed.push({ email: userData.email, reason: 'Email already exists' });
+        continue;
+      }
+
+      const user = new User(userData);
+      await user.save();
+      created.push(user.email);
+    } catch (err) {
+      failed.push({ email: userData.email || 'unknown', reason: err.message });
+    }
+  }
+
+  res.status(200).json({
+    success: true,
+    message: 'Bulk user creation complete',
+    createdCount: created.length,
+    failedCount: failed.length,
+    failed
+  });
+};
+
+module.exports = { getuser, deluser, edituser, alluser, registerUser, promoteUser, bulkCreateUsers };

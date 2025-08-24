@@ -1,5 +1,5 @@
 const express = require('express');
-const { getuser, deluser, edituser, alluser, registerUser, promoteUser } = require('../controllers/userController');
+const { getuser, deluser, edituser, alluser, registerUser, promoteUser, bulkCreateUsers } = require('../controllers/userController');
 const { auth, restrict } = require('../middlewares/auth');
 // const upload = require('../utils/multer');
 
@@ -11,6 +11,8 @@ router.delete('/delete/:id', auth, deluser); // delete user
 router.get('/alluser', auth, restrict('admin'), alluser); //view all users
 router.post('/register', registerUser); //register user
 router.put('/promote/:id', auth, restrict('admin'), promoteUser); // Promote user
+router.post('/bulk', auth, bulkCreateUsers);
+
 // router.post('/', upload.single("image"), uploadImage); // upload image
 
 module.exports = router;

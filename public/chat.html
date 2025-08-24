@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Capstone Chat</title>
+  <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+</head>
+<body>
+  <h2>Capstone Helpdesk Chat</h2>
+  <input id="ticketId" placeholder="Ticket ID" />
+  <input id="userId" placeholder="Your User ID" />
+  <input id="receiverId" placeholder="Receiver ID" />
+  <input id="message" placeholder="Type a message" />
+  <button onclick="sendMessage()">Send</button>
+
+  <ul id="chat"></ul>
+
+  <script>
+    const socket = io("http://localhost:5000");
+
+    socket.on('connect', () => {
+      console.log('Connected:', socket.id);
+    });
+
+    socket.on('receiveMessage', (payload) => {
+      const li = document.createElement('li');
+      li.innerText = `[${new Date(payload.timestamp).toLocaleTimeString()}] ${payload.sender}: ${payload.message}`;
+      document.getElementById('chat').appendChild(li);
+    });
+
+    function sendMessage() {
+      const ticketId = document.getElementById('ticketId').value;
+      const userId = document.getElementById('userId').value;
+      const receiverId = document.getElementById('receiverId').value;
+      const message = document.getElementById('message').value;
+
+      // Join ticket room
+      socket.emit('joinRoom', { ticketId, userId });
+
+      // Send message through socket
+      socket.emit('sendMessage', {
+        ticketId,
+        message,
+        sender: userId,
+        receiver: receiverId
+      });
+
+      // Persist to DB via API
+      fetch('http://localhost:5000/api/chats', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer YOUR_JWT_HERE'
+        },
+        body: JSON.stringify({ ticketId, receiver: receiverId, message })
+      }).then(res => res.json()).then(console.log);
+    }
+  </script>
+</body>
+</html>
