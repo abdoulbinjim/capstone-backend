@@ -1,42 +1,75 @@
-const ChatMessage = require('../models/ChatMessage');
+// controllers/chatController.js
+const mongoose = require('mongoose');
+const Chat = require('../models/Chat');
+const Ticket = require('../models/Ticket'); // if you have it; safe to keep even if not used
 
-exports.sendChatMessage = async (req, res) => {
-  try {
-    const { ticketId, receiverId, message } = req.body;
-
-    const chat = await ChatMessage.create({
-      ticketId,
-      sender: req.user._id,
-      receiver: receiverId,
-      message
-    });
-
-    res.status(201).json({
-      success: true,
-      message: 'Chat message sent successfully',
-      data: chat
-    });
-  } catch (err) {
-    console.error(err.message);
-    res.status(500).json({
-      success: false,
-      message: 'Failed to send chat message'
-    });
-  }
-};
-
-exports.getChatMessages = async (req, res) => {
+/**
+ * GET /api/chats/:ticketId
+ * Returns messages for a ticket (newest last)
+ */
+const getChatMessages = async (req, res) => {
   const { ticketId } = req.params;
 
-  try {
-    const messages = await ChatMessage.find({ ticketId })
-      .populate('sender', 'fullName email') // optional
-      .populate('receiver', 'fullName email') // optional
-      .sort({ timestamp: 1 }); // oldest to newest
+  if (!ticketId) {
+    return res.status(400).json({ status: false, message: 'ticketId is required' });
+  }
 
-    res.status(200).json({ success: true, data: messages });
+  try {
+    const messages = await Chat
+      .find({ ticketId })
+      .sort({ createdAt: 1 }) // oldest first
+      .select('-__v');
+
+    return res.json({
+      status: true,
+      messages: messages.map(m => ({
+        _id: m._id,
+        ticketId: m.ticketId,
+        sender: m.sender,
+        senderName: m.senderName,
+        content: m.content,
+        createdAt: m.createdAt
+      }))
+    });
   } catch (err) {
-    console.error('Error fetching chat messages:', err);
-    res.status(500).json({ success: false, message: 'Failed to fetch messages' });
+    return res.status(500).json({ status: false, message: err.message });
   }
 };
+
+/**
+ * POST /api/chats
+ * Body: { ticketId, content }
+ * Creates a new message from the authenticated user
+ */
+const sendChatMessage = async (req, res) => {
+  const { ticketId, content } = req.body;
+
+  if (!ticketId || !content || !content.trim()) {
+    return res.status(400).json({ status: false, message: 'ticketId and content are required' });
+  }
+
+  try {
+    const msg = await Chat.create({
+      ticketId,
+      sender: req.user._id,
+      senderName: req.user.fullname || req.user.email || 'User',
+      content: content.trim()
+    });
+
+    return res.status(201).json({
+      status: true,
+      message: {
+        _id: msg._id,
+        ticketId: msg.ticketId,
+        sender: msg.sender,
+        senderName: msg.senderName,
+        content: msg.content,
+        createdAt: msg.createdAt
+      }
+    });
+  } catch (err) {
+    return res.status(500).json({ status: false, message: err.message });
+  }
+};
+
+module.exports = { getChatMessages, sendChatMessage };

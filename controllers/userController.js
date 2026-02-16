@@ -1,228 +1,309 @@
+// controllers/userController.js
 const bcrypt = require('bcryptjs');
 const { createSendToken } = require('../middlewares/auth');
 const User = require('../models/User');
-// const upload = require('../utilis/multer');
-// const cloudinary = require('../utilis/helper').cloudinary;
 
-// Get user profile
-const getuser = async (req, res) => {
-    const authUser = req.user;
-    const targetId = req.params.id;
+/* ---------- helpers ---------- */
 
-    try {
-        const user = await User.findById(targetId).select('-password');
-        if (!user) return res.status(404).json({ message: "User not found", status: false });
+// Accept both phone and phonenum; map FE "customer" -> BE "user"
+function normalizeUserBody(b = {}) {
+  return {
+    fullname: (b.fullname || '').trim(),
+    email: (b.email || '').toLowerCase().trim(),
+    phone: (b.phone || b.phonenum || '').trim(),
+    gender: b.gender || undefined,
+    role: b.role === 'customer' ? 'user' : (b.role || 'user'),
+    password: b.password || '',
+  };
+}
 
-        // Only allow if admin or self
-        if (authUser.role !== 'admin' && authUser._id.toString() !== targetId.toString()) {
-            return res.status(403).json({ message: "Unauthorized to view this profile", status: false });
-        }
+/* ---------- controllers ---------- */
 
-        res.status(200).json({ status: true, user });
-    } catch (error) {
-        res.status(500).json({ message: error.message });
-        console.log('Error in getting user profile', error.message);
+/**
+ * GET /api/users/me
+ * Return the authenticated user (no password)
+ */
+const me = async (req, res) => {
+  try {
+    if (!req.user) {
+      return res.status(401).json({ status: false, message: 'Unauthorized' });
     }
+    const u = req.user.toObject ? req.user.toObject() : req.user;
+    delete u.password;
+    return res.json({ status: true, user: u });
+  } catch (err) {
+    return res.status(500).json({ status: false, message: err.message });
+  }
 };
 
-// // upload image
-// const uploadImage = async (req, res) => {
-//     try {
-//         const result = await cloudinary.uploader.upload(req.file.path);
-//         res.json({
-//             secure_url: result.secure_url,
-//             public_id: result.public_id,
-//         });
-//     } catch (err) {
-//         console.log(err);
-//         res.status(500).json({ error: 'Internal Server Error' });
-//     }
-// };
+/**
+ * GET /api/users/profile/:id
+ * Admin or self only
+ */
+const getuser = async (req, res) => {
+  const authUser = req.user;
+  const targetId = req.params.id;
 
-// update profile
+  try {
+    const user = await User.findById(targetId).select('-password');
+    if (!user) {
+      return res.status(404).json({ message: 'User not found', status: false });
+    }
+
+    if (authUser.role !== 'admin' && String(authUser._id) !== String(targetId)) {
+      return res.status(403).json({ message: 'Unauthorized to view this profile', status: false });
+    }
+
+    res.status(200).json({ status: true, user });
+  } catch (error) {
+    console.error('Error in getting user profile', error.message);
+    res.status(500).json({ message: error.message, status: false });
+  }
+};
+
+/**
+ * PATCH /api/users/update/:id
+ * Allowed fields: fullname?, phone?, gender?, password?
+ * Admin or self
+ */
 const edituser = async (req, res) => {
-    const { fullname, password, phonenum } = req.body;
+  const { fullname, phone, gender, password } = req.body;
+  const targetId = req.params.id;
+  const authUserId = req.user._id;
+  const isAdmin = req.user.role === 'admin';
+
+  try {
+    if (!isAdmin && String(targetId) !== String(authUserId)) {
+      return res.status(403).json({ message: 'Unauthorized to update this user', status: false });
+    }
+
+    const user = await User.findById(targetId);
+    if (!user) {
+      return res.status(404).json({ message: 'User not found', status: false });
+    }
+
+    if (fullname) user.fullname = fullname;
+    if (typeof phone !== 'undefined') user.phone = phone;
+    if (typeof gender !== 'undefined') user.gender = gender;
+
+    if (password) {
+      const salt = await bcrypt.genSalt(10);
+      user.password = await bcrypt.hash(password, salt);
+    }
+
+    await user.save();
+
+    const { password: _, ...safe } = user.toObject();
+    res.status(200).json({ message: 'User profile updated successfully', status: true, user: safe });
+  } catch (error) {
+    console.error('Error in updating user:', error.message);
+    res.status(500).json({ message: error.message, status: false });
+  }
+};
+
+/**
+ * DELETE /api/users/delete/:id
+ * Admin or self
+ */
+const deluser = async (req, res) => {
+  try {
     const targetId = req.params.id;
     const authUserId = req.user._id;
-    const isAdmin = req.user.role === 'admin';
 
-    try {
-        // Only allow if user is editing their own profile or admin
-        if (!isAdmin && targetId !== authUserId.toString()) {
-            return res.status(403).json({ message: 'Unauthorized to update this user', status: false });
-        }
-
-        let user = await User.findById(targetId);
-        if (!user) return res.status(404).json({ message: 'User not found', status: false });
-
-        // Update fields
-        user.fullname = fullname || user.fullname;
-        user.phonenum = phonenum || user.phonenum;
-
-        if (password) {
-            const salt = await bcrypt.genSalt(10);
-            user.password = await bcrypt.hash(password, salt);
-        }
-
-        await user.save();
-        res.status(200).json({ message: 'User profile updated successfully', status: true });
-
-    } catch (error) {
-        console.error('Error in updating user:', error.message);
-        res.status(500).json({ message: error.message });
+    const user = await User.findById(targetId);
+    if (!user) {
+      return res.status(404).json({ message: 'User not found', status: false });
     }
+
+    if (req.user.role !== 'admin' && String(targetId) !== String(authUserId)) {
+      return res.status(403).json({ message: 'Unauthorized to delete this user', status: false });
+    }
+
+    await User.findByIdAndDelete(targetId);
+    res.status(200).json({ message: 'User account deleted successfully', status: true });
+  } catch (error) {
+    console.error('Error in delete user', error.message);
+    res.status(500).json({ message: error.message, status: false });
+  }
 };
 
-// delete profile
-const deluser = async (req, res) => {
-    try {
-        const targetId = req.params.id; // the ID in the URL
-        const authUserId = req.user._id; // ID of the logged-in user
-
-        const user = await User.findById(targetId);
-        if (!user) {
-            return res.status(404).json({ message: 'User not found', status: false });
-        }
-
-        // Allow deletion if the requester is admin or the user themselves
-        if (req.user.role !== 'admin' && targetId !== authUserId.toString()) {
-            return res.status(403).json({ message: 'Unauthorized to delete this user', status: false });
-        }
-
-        await User.findByIdAndDelete(targetId);
-        res.status(200).json({ message: 'User account deleted successfully', status: true });
-
-    } catch (error) {
-        res.status(500).json({ message: error.message });
-        console.log('Error in delete user', error.message);
-    }
-};
-
-
-//admin get all user
+/**
+ * GET /api/users/alluser (admin)
+ * Return non-admin users (exclude self)
+ */
 const alluser = async (req, res) => {
-    try {
-        const currentUser = req.user._id;
-        const user = await User.find({ _id: { $ne: currentUser }, role: { $ne: 'admin' } });
+  try {
+    const currentUser = req.user._id;
+    const users = await User.find({
+      _id: { $ne: currentUser },
+      role: { $ne: 'admin' },
+    }).select('-password');
 
-        if (!user) {
-            return res.status(404).json({ status: false, message: 'No users found' });
-        }
-        res.status(200).json({ status: true, message: 'Users fetched successfully', user })
-    } catch (error) {
-        res.status(500).json({ message: error.message });
-        console.log("Error in all user admin: ", error.message);
-    }
+    res.status(200).json({
+      status: true,
+      message: 'Users fetched successfully',
+      user: users,
+    });
+  } catch (error) {
+    console.error('Error in all user admin:', error.message);
+    res.status(500).json({ message: error.message, status: false });
+  }
 };
 
-// TODO: Implement actual user registration logic here.
-// UPDATE: This has been done by AJ (8/7/2025)
+/**
+ * POST /api/users/register
+ * Accepts { fullname, email, password, phone | phonenum, gender, role? }
+ * Maps role 'customer' -> 'user'
+ * Returns a token so FE can log user in immediately.
+ */
 const registerUser = async (req, res) => {
-    const { fullname, phonenum, gender, email, password } = req.body;
+  try {
+    const { fullname, email, phone, gender, role, password } = normalizeUserBody(req.body);
 
-    try {
-        // Check if user already exists
-        const existingUser = await User.findOne({ email });
-        if (existingUser) {
-            return res.status(400).json({ message: 'User already exists', status: false });
-        }
-
-        // Validate required fields
-        if (!(fullname && phonenum && gender && email && password)) {
-            return res.status(400).json({ message: 'All fields are required', status: false });
-        }
-
-        // Hash password
-        const salt = await bcrypt.genSalt(10);
-        const hashedPassword = await bcrypt.hash(password, salt);
-
-        // Create new user
-        const newUser = await User.create({
-            fullname,
-            phonenum,
-            gender,
-            email: email.toLowerCase(),
-            password: hashedPassword
-        });
-
-        // Generate token and set cookie
-        const token = createSendToken(newUser, res);
-
-        res.status(201).json({
-            message: 'User registered successfully',
-            status: true,
-            token,
-            userId: newUser._id
-        });
-
-    } catch (error) {
-        console.error('Error in registerUser:', error.message);
-        res.status(500).json({ message: error.message });
+    if (!fullname || !email || !phone || !password) {
+      return res.status(400).json({
+        status: false,
+        message: 'fullname, email, phone and password are required',
+      });
     }
+
+    const existsEmail = await User.findOne({ email });
+    if (existsEmail) {
+      return res.status(400).json({ status: false, message: 'Email already exists' });
+    }
+
+    const existsPhone = await User.findOne({ phone });
+    if (existsPhone) {
+      return res.status(400).json({ status: false, message: 'Phone already exists' });
+    }
+
+    const salt = await bcrypt.genSalt(10);
+    const hashed = await bcrypt.hash(password, salt);
+
+    const newUser = await User.create({
+      fullname,
+      email,
+      phone,
+      gender,
+      role, // already normalized to 'user' | 'agent' | 'admin'
+      password: hashed,
+    });
+
+    // issue cookie + return token in JSON (FE expects it)
+    const token = createSendToken(newUser, res);
+
+    const { password: _, ...safe } = newUser.toObject();
+    return res.status(201).json({
+      status: true,
+      message: 'User registered successfully',
+      token,
+      user: safe,
+    });
+  } catch (error) {
+    console.error('registerUser error:', error);
+    return res.status(500).json({ status: false, message: error.message });
+  }
 };
 
-// Promote user (admin only)
+/**
+ * PUT /api/users/promote/:id (admin)
+ */
 const promoteUser = async (req, res) => {
-    try {
-        const { role } = req.body;
-        const validRoles = ['user', 'agent', 'admin'];
+  try {
+    const { role } = req.body;
+    const validRoles = ['user', 'agent', 'admin'];
 
-        if (!validRoles.includes(role)) {
-            return res.status(400).json({ status: false, message: 'Invalid role specified' });
-        }
-
-        const user = await User.findById(req.params.id);
-        if (!user) {
-            return res.status(404).json({ status: false, message: 'User not found' });
-        }
-
-        user.role = role;
-        await user.save();
-
-        res.status(200).json({ status: true, message: `User promoted to ${role}`, user });
-    } catch (error) {
-        console.log('Error in promoteUser:', error.message);
-        res.status(500).json({ status: false, message: 'Failed to promote user' });
+    if (!validRoles.includes(role)) {
+      return res.status(400).json({ status: false, message: 'Invalid role specified' });
     }
+
+    const user = await User.findById(req.params.id);
+    if (!user) {
+      return res.status(404).json({ status: false, message: 'User not found' });
+    }
+
+    user.role = role;
+    await user.save();
+
+    const { password: _, ...safe } = user.toObject();
+    res.status(200).json({ status: true, message: `User promoted to ${role}`, user: safe });
+  } catch (error) {
+    console.error('Error in promoteUser:', error.message);
+    res.status(500).json({ status: false, message: 'Failed to promote user' });
+  }
 };
 
-//BULK
+/**
+ * POST /api/users/bulk (admin)
+ * Body: Array of user objects
+ * Accepts phone|phonenum + maps role 'customer' -> 'user'
+ */
 const bulkCreateUsers = async (req, res) => {
-  if (req.user.role !== 'admin') {
-    return res.status(403).json({ success: false, message: 'Access denied' });
-  }
-
-  const users = req.body;
-  if (!Array.isArray(users)) {
-    return res.status(400).json({ success: false, message: 'Payload must be an array' });
-  }
-
-  const created = [];
-  const failed = [];
-
-  for (const userData of users) {
-    try {
-      const existing = await User.findOne({ email: userData.email });
-      if (existing) {
-        failed.push({ email: userData.email, reason: 'Email already exists' });
-        continue;
-      }
-
-      const user = new User(userData);
-      await user.save();
-      created.push(user.email);
-    } catch (err) {
-      failed.push({ email: userData.email || 'unknown', reason: err.message });
+  try {
+    if (req.user.role !== 'admin') {
+      return res.status(403).json({ success: false, message: 'Access denied' });
     }
-  }
 
-  res.status(200).json({
-    success: true,
-    message: 'Bulk user creation complete',
-    createdCount: created.length,
-    failedCount: failed.length,
-    failed
-  });
+    const users = req.body;
+    if (!Array.isArray(users)) {
+      return res.status(400).json({ success: false, message: 'Payload must be an array' });
+    }
+
+    const created = [];
+    const failed = [];
+
+    for (const raw of users) {
+      try {
+        const payload = normalizeUserBody(raw);
+
+        if (!(payload.fullname && payload.email && payload.phone && payload.password)) {
+          failed.push({ email: payload.email || 'unknown', reason: 'Missing required fields' });
+          continue;
+        }
+
+        const existsEmail = await User.findOne({ email: payload.email });
+        if (existsEmail) {
+          failed.push({ email: payload.email, reason: 'Email already exists' });
+          continue;
+        }
+
+        const existsPhone = await User.findOne({ phone: payload.phone });
+        if (existsPhone) {
+          failed.push({ email: payload.email, reason: 'Phone already exists' });
+          continue;
+        }
+
+        const salt = await bcrypt.genSalt(10);
+        payload.password = await bcrypt.hash(payload.password, salt);
+
+        const u = new User(payload);
+        await u.save();
+        created.push(u.email);
+      } catch (err) {
+        failed.push({ email: raw?.email || 'unknown', reason: err.message });
+      }
+    }
+
+    res.status(200).json({
+      success: true,
+      message: 'Bulk user creation complete',
+      createdCount: created.length,
+      failedCount: failed.length,
+      failed,
+    });
+  } catch (error) {
+    console.error('Error in bulkCreateUsers:', error.message);
+    res.status(500).json({ success: false, message: error.message });
+  }
 };
 
-module.exports = { getuser, deluser, edituser, alluser, registerUser, promoteUser, bulkCreateUsers };
+module.exports = {
+  me,
+  getuser,
+  deluser,
+  edituser,
+  alluser,
+  registerUser,
+  promoteUser,
+  bulkCreateUsers,
+};

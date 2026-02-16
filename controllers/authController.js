@@ -1,257 +1,257 @@
-const User = require('../models/User');
-const VerifyToken = require('../models/VerifyToken');
-const resettoken = require('../models/ResetToken');
+// controllers/authController.js
 const bcrypt = require('bcryptjs');
-const jwt = require('jsonwebtoken');
-const { generateOtp } = require('../utils/helper');
-const { createTransporter, createMailOptions, debugSend } = require('../utils/email');
-const { isValidObjectId } = require('mongoose');
+const crypto = require('crypto');
+const User = require('../models/User');
+const { createSendToken } = require('../middlewares/auth');
 
-// Sign JWT token
-const signToken = (id) => {
-    return jwt.sign({ id }, process.env.JWT_SECRET, {
-        expiresIn: '3d'
-    });
-};
+function makeCode(len = 6) {
+  // 6-digit numeric by default
+  const n = crypto.randomInt(0, 10 ** len).toString().padStart(len, '0');
+  return n;
+}
 
-// Set cookie and return token
-const createSendToken = (user, res) => {
-    const token = signToken(user._id);
-    res.cookie('jwt', token, {
-        httpOnly: true,
-        maxAge: 3 * 24 * 60 * 60 * 1000
-    });
-    return token;
-};
+function escapeRegex(str = "") {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 
-// ------------------------
-// SIGNUP
-const signup = async (req, res) => {
-  const { fullname, email, password, phone, gender } = req.body;
-
+// --- SIGNUP ---
+exports.signup = async (req, res) => {
   try {
-    // Validate input
-    if (!fullname || !email || !password) {
-      return res.status(400).json({ message: 'Fullname, email and password are required', status: false });
+    const { fullname, email, phone, gender, password } = req.body;
+
+    if (!(fullname && email && phone && gender && password)) {
+      return res.status(400).json({ status: false, message: 'All fields are required' });
     }
 
-    // Check if user already exists
-    const existingUser = await User.findOne({ email });
-    if (existingUser) {
-      return res.status(409).json({ message: 'User already exists', status: false });
-    }
+    const emailLower = String(email).toLowerCase();
 
-    // Create user instance (but don’t save yet)
-    const newUser = new User({
+    const existsEmail = await User.findOne({ email: emailLower });
+    if (existsEmail) return res.status(400).json({ status: false, message: 'Email already exists' });
+
+    const existsPhone = await User.findOne({ phone });
+    if (existsPhone) return res.status(400).json({ status: false, message: 'Phone already exists' });
+
+    // Create new user (pre-save hook will hash the password)
+    const user = await User.create({
       fullname,
-      email: email.toLowerCase(),
-      password,
+      email: emailLower,
       phone,
-      gender
+      gender,
+      password, // hashed by pre-save
+      role: 'user',
+      isVerified: false,
     });
 
-    // Generate OTP
-    const otp = generateOtp();
-    const verifyToken = new VerifyToken({
-      owner: newUser._id,
-      token: otp
+    // Generate & store verification code
+    const code = makeCode(6);
+    user.verificationCode = code;
+    user.verificationExpires = new Date(Date.now() + 15 * 60 * 1000); // 15 min
+    await user.save();
+
+    // In dev, log the OTP so you can verify without email:
+    console.log('SIGNUP_OTP for', user.email, '=>', code);
+
+    // Frontend will navigate to /verify?email=<email>
+    return res.status(201).json({
+      status: true,
+      message: 'Account created. Check your email for the verification code.',
+      email: user.email,
     });
-
-    // Prepare email
-    const text = `Use this code to verify your Capstone Helpdesk account: ${otp}`;
-    const html = `<p>Enter the OTP code below to verify your account:</p><h3>${otp}</h3>`;
-    const mailOptions = createMailOptions(newUser.email, 'Verify Your Account', text, html);
-
-    // Send OTP email first
-    await debugSend(mailOptions);
-
-    // If email sent successfully → save user and token
-    await newUser.save();
-    await verifyToken.save();
-
-    // Generate JWT and return
-    const token = createSendToken(newUser, res);
-    return res.status(201).json({ message: 'Signup successful. OTP sent to email.', userId: newUser._id, token, status: true });
-
-  } catch (error) {
-    console.error('Signup error:', error?.response?.body || error.message || error);
-    return res.status(500).json({ message: 'Signup failed', status: false });
+  } catch (err) {
+    console.error('SIGNUP_ERR:', err);
+    return res.status(500).json({ status: false, message: err.message });
   }
 };
 
-// ------------------------
-// VERIFY ACCOUNT
-const verifyAccount = async (req, res) => {
-  const { userId, otp } = req.body;
-
+// --- RESEND VERIFICATION ---
+exports.resendVerification = async (req, res) => {
   try {
-    // Validate inputs
-    if (!userId || !otp || !otp.trim()) {
-      return res.status(400).json({ message: 'User ID and OTP are required', status: false });
-    }
-
-    if (!isValidObjectId(userId)) {
-      return res.status(400).json({ message: 'Invalid user ID format', status: false });
-    }
-
-    // Find user
-    const user = await User.findById(userId);
-    if (!user) {
-      return res.status(404).json({ message: 'User not found', status: false });
-    }
-
+    const email = String(req.body.email || '').toLowerCase();
+    const user = await User.findOne({ email });
+    if (!user) return res.status(404).json({ status: false, message: 'User not found' });
     if (user.isVerified) {
-      return res.status(200).json({ message: 'User is already verified', status: true });
+      return res.status(400).json({ status: false, message: 'Account already verified' });
     }
 
-    // Look up OTP
-    const tokenRecord = await VerifyToken.findOne({ owner: user._id });
-    if (!tokenRecord) {
-      return res.status(404).json({ message: 'OTP not found or expired', status: false });
-    }
-
-    if (tokenRecord.token !== otp) {
-      return res.status(400).json({ message: 'Invalid OTP', status: false });
-    }
-
-    // Mark user as verified and delete OTP
-    user.isVerified = true;
+    const code = makeCode(6);
+    user.verificationCode = code;
+    user.verificationExpires = new Date(Date.now() + 15 * 60 * 1000);
     await user.save();
-    await VerifyToken.findByIdAndDelete(tokenRecord._id);
 
-    return res.status(200).json({ message: 'Account verified successfully', status: true });
-  } catch (error) {
-    console.error('Verify error:', error?.response?.body || error.message || error);
-    return res.status(500).json({ message: 'Server error during verification', status: false });
+    console.log('RESEND_OTP for', user.email, '=>', code);
+    return res.json({ status: true, message: 'Verification code re-sent' });
+  } catch (err) {
+    console.error('RESEND_VERIFY_ERR:', err);
+    return res.status(500).json({ status: false, message: err.message });
   }
 };
 
-// ------------------------
-// LOGIN
-const login = async (req, res) => {
-  const { email, password } = req.body;
-
+// --- VERIFY ACCOUNT ---
+exports.verifyAccount = async (req, res) => {
   try {
-    // Validate input
-    if (!email || !password) {
-      return res.status(400).json({ message: 'Email and password are required', status: false });
+    const email = String(req.body.email || '').toLowerCase();
+    const code = String(req.body.code || '').trim();
+
+    const user = await User.findOne({ email });
+    if (!user) return res.status(404).json({ status: false, message: 'User not found' });
+    if (user.isVerified) {
+      return res.status(400).json({ status: false, message: 'Account already verified' });
+    }
+    if (!user.verificationCode || !user.verificationExpires) {
+      return res.status(400).json({ status: false, message: 'No verification code present' });
+    }
+    if (Date.now() > new Date(user.verificationExpires).getTime()) {
+      return res.status(400).json({ status: false, message: 'Verification code expired' });
+    }
+    if (user.verificationCode !== code) {
+      return res.status(400).json({ status: false, message: 'Invalid code' });
     }
 
-    // Find user
-    const user = await User.findOne({ email: email.toLowerCase() });
-    if (!user) {
-      return res.status(404).json({ message: 'User not found', status: false });
-    }
+    user.isVerified = true;
+    user.verificationCode = null;
+    user.verificationExpires = null;
+    await user.save();
 
-    // Check verification
-    if (!user.isVerified) {
-      return res.status(403).json({ message: 'Please verify your account before logging in', status: false });
-    }
-
-    // Check password
-    const isMatch = await user.comparePassword(password);
-    if (!isMatch) {
-      return res.status(401).json({ message: 'Invalid credentials', status: false });
-    }
-
-    // Generate and send token
+    // Auto-login after verify (optional)
     const token = createSendToken(user, res);
+    const { password: _, ...safe } = user.toObject();
+    return res.json({ status: true, message: 'Account verified', token, user: safe });
+  } catch (err) {
+    console.error('VERIFY_ERR:', err);
+    return res.status(500).json({ status: false, message: err.message });
+  }
+};
 
-    return res.status(200).json({
-      message: 'Login successful',
-      token,
-      status: true
+// --- LOGIN ---
+exports.login = async (req, res) => {
+  try {
+    const email = String(req.body.email || '').toLowerCase().trim();
+    const password = String(req.body.password || '');
+
+    if (!email || !password) {
+      return res.status(400).json({ status: false, message: 'Email and password are required' });
+    }
+
+    // include password explicitly
+    const user = await User.findOne({ email }).select('+password');
+
+    if (!user || !user.password) {
+      return res.status(401).json({ status: false, message: 'Invalid credentials' });
+    }
+
+    const ok = await user.comparePassword(password);
+    if (!ok) {
+      return res.status(401).json({ status: false, message: 'Invalid credentials' });
+    }
+
+    if (!user.isVerified) {
+      return res.status(403).json({ status: false, message: 'Account not verified. Check your email for the code.' });
+    }
+
+    const token = createSendToken(user, res);
+    const {
+      password: _,
+      verificationCode,
+      verificationExpires,
+      resetPasswordToken,
+      resetPasswordExpires,
+      ...safe
+    } = user.toObject();
+
+    return res.json({ status: true, token, user: safe });
+  } catch (err) {
+    console.error('LOGIN_ERR:', err);
+    return res.status(500).json({ status: false, message: err.message });
+  }
+};
+
+// --- LOGOUT ---
+exports.logout = async (_req, res) => {
+  try {
+    // clear cookie if you use it
+    res.clearCookie('jwt');
+    return res.json({ status: true, message: 'Logged out' });
+  } catch (err) {
+    return res.status(500).json({ status: false, message: err.message });
+  }
+};
+
+// --- FORGOT PASSWORD ---
+exports.forgotPassword = async (req, res) => {
+  try {
+    const rawEmail = req.body?.email;
+    const email = String(rawEmail || "").trim();
+
+    if (!email) {
+      return res.status(400).json({ status: false, message: "Email is required" });
+    }
+
+    // ✅ Case-insensitive exact match (fixes your "User not found" issue)
+    const user = await User.findOne({
+      email: { $regex: new RegExp(`^${escapeRegex(email)}$`, "i") },
     });
 
-  } catch (error) {
-    console.error('Login error:', error?.message || error);
-    return res.status(500).json({ message: 'Login failed due to server error', status: false });
-  }
-};
-
-// ------------------------
-// LOGOUT
-const logout = async (req, res) => {
-    res.cookie('jwt', '', { maxAge: 1 });
-    return res.status(200).json({ status: true, message: "Logged out successfully" });
-};
-
-// ------------------------
-// FORGOT PASSWORD
-const forgotPassword = async (req, res) => {
-  const { email } = req.body;
-
-  try {
-    if (!email) {
-      return res.status(400).json({ message: 'Please provide an email', status: false });
-    }
-
-    const user = await User.findOne({ email: email.toLowerCase() });
     if (!user) {
-      return res.status(404).json({ message: 'User not found', status: false });
+      return res.status(404).json({ status: false, message: "User not found" });
     }
 
-    // Generate token
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    // Generate raw token (send to user), store HASH in DB
+    const rawToken = crypto.randomBytes(32).toString("hex");
+    const hashedToken = crypto.createHash("sha256").update(rawToken).digest("hex");
 
-    // Save to VerifyToken (reuse same model)
-    const token = new VerifyToken({ owner: user._id, token: otp });
-    await token.save();
+    user.resetPasswordToken = hashedToken;
+    user.resetPasswordExpires = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
+    await user.save({ validateBeforeSave: false });
 
-    // Send email
-    const text = `Your password reset OTP is: ${otp}`;
-    const html = `<p>Use the OTP below to reset your password:</p><h3>${otp}</h3>`;
+    // DEV: log raw token (so you can use it immediately)
+    console.log("RESET_TOKEN for", user.email, "=>", rawToken);
 
-    const mailOptions = createMailOptions(user.email, 'Password Reset OTP', text, html);
-    await debugSend(mailOptions);
-
-    res.status(200).json({ message: 'OTP sent to email', status: true, userId: user._id });
-  } catch (error) {
-    console.error('Forgot Password Error:', error.message);
-    res.status(500).json({ message: 'Something went wrong', status: false });
+    return res.json({
+      status: true,
+      message: "Reset token generated. Check your email (or backend terminal in dev).",
+    });
+  } catch (err) {
+    console.error("FORGOT_ERR:", err);
+    return res.status(500).json({ status: false, message: err.message });
   }
 };
 
-// ------------------------
-// RESET PASSWORD
-const resetPassword = async (req, res) => {
-  const { userId, otp, newPassword } = req.body;
-
+// --- RESET PASSWORD ---
+exports.resetPassword = async (req, res) => {
   try {
-    if (!userId || !otp || !newPassword) {
-      return res.status(400).json({ message: 'Missing fields', status: false });
+    const token = String(req.body?.token || "").trim();
+    const password = String(req.body?.password || "").trim();
+
+    if (!token || !password) {
+      return res
+        .status(400)
+        .json({ status: false, message: "Token and new password are required" });
     }
 
-    const user = await User.findById(userId);
+    // Hash token to compare with DB
+    const hashedToken = crypto.createHash("sha256").update(token).digest("hex");
+
+    const user = await User.findOne({
+      resetPasswordToken: hashedToken,
+      resetPasswordExpires: { $gt: new Date() },
+    });
+
     if (!user) {
-      return res.status(404).json({ message: 'User not found', status: false });
+      return res.status(400).json({ status: false, message: "Invalid or expired token" });
     }
 
-    const validToken = await VerifyToken.findOne({ owner: user._id, token: otp });
-    if (!validToken) {
-      return res.status(400).json({ message: 'Invalid or expired OTP', status: false });
-    }
+    // ✅ Hash password here (don’t rely on hooks)
+    const salt = await bcrypt.genSalt(10);
+    user.password = await bcrypt.hash(password, salt);
 
-    // Set new password
-    user.password = newPassword;
-    await user.save();
+    user.resetPasswordToken = null;
+    user.resetPasswordExpires = null;
 
-    // Remove token
-    await VerifyToken.deleteOne({ _id: validToken._id });
+    await user.save({ validateBeforeSave: false });
 
-    res.status(200).json({ message: 'Password reset successful', status: true });
-
-  } catch (error) {
-    console.error('Reset Password Error:', error.message);
-    res.status(500).json({ message: 'Failed to reset password', status: false });
+    return res.json({ status: true, message: "Password updated successfully" });
+  } catch (err) {
+    console.error("RESET_ERR:", err);
+    return res.status(500).json({ status: false, message: err.message });
   }
-};
-
-module.exports = {
-    signup,
-    login,
-    logout,
-    verifyAccount,
-    forgotPassword,
-    resetPassword
 };
